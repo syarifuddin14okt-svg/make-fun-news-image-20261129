@@ -1,435 +1,376 @@
 #!/usr/bin/env python3
-"""The World Today - Sunday, 29 November 2026.
+"""THE WORLD TODAY -- Sunday, 29 November 2026.
 
-A pure-stdlib Python program that draws a one-page newspaper front page
-summing up the world news of Sunday 29 November 2026 and writes it as a
-1024x1024 PNG to $MAKEFUN_OUTPUT_DIR/entry.png (default /output).
+Draws a one-page newspaper front page summing up the day's world news
+and writes it to /output/entry.png (1024x1024, deterministic).
 
-Everything is hand-rolled: a pixel buffer, a small 5x7 bitmap font, simple
-scene drawing and a minimal PNG encoder. No network, no third-party code,
-no clock, no randomness: two runs write byte-identical files.
+Everything is drawn in code with Pillow: masthead, lead story with a
+ballot-box illustration, three supporting stories with small drawn
+icons, and an in-brief column. No network, no randomness, no timestamps,
+so two runs produce byte-identical output.
 """
 
 import os
-import struct
-import zlib
 
-W = 1024
-H = 1024
+from PIL import Image, ImageDraw, ImageFont
 
-PAPER = (246, 241, 227)
-INK = (26, 26, 26)
-RED = (164, 30, 34)
-BLUE = (31, 78, 121)
-SKY = (188, 214, 232)
-SUN = (242, 196, 66)
-GROUND = (96, 104, 64)
-GREY = (120, 120, 118)
-DARKGREY = (70, 70, 70)
-ORANGE = (232, 120, 30)
-WHITE = (255, 255, 255)
-LIGHTGREY = (210, 210, 205)
-
-# ---------------------------------------------------------------------------
-# 5x7 bitmap font. Each glyph is 7 rows of 5 characters; '#' is ink.
-# ---------------------------------------------------------------------------
-FONT = {
-    "A": (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
-    "B": ("####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."),
-    "C": (".####", "#....", "#....", "#....", "#....", "#...#", ".###."),
-    "D": ("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."),
-    "E": ("#####", "#....", "#....", "####.", "#....", "#....", "#####"),
-    "F": ("#####", "#....", "#....", "####.", "#....", "#....", "#...."),
-    "G": (".####", "#....", "#....", "#.###", "#...#", "#...#", ".###."),
-    "H": ("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
-    "I": (".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."),
-    "J": ("..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."),
-    "K": ("#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"),
-    "L": ("#....", "#....", "#....", "#....", "#....", "#....", "#####"),
-    "M": ("#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"),
-    "N": ("#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"),
-    "O": (".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
-    "P": ("####.", "#...#", "#...#", "####.", "#....", "#....", "#...."),
-    "Q": (".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"),
-    "R": ("####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"),
-    "S": (".####", "#....", "#....", ".###.", "....#", "....#", "####."),
-    "T": ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
-    "U": ("#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
-    "V": ("#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."),
-    "W": ("#...#", "#...#", "#...#", "#.#.#", "#.#.#", "#.#.#", ".#.#."),
-    "X": ("#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#"),
-    "Y": ("#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."),
-    "Z": ("#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"),
-    "0": (".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."),
-    "1": ("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
-    "2": (".###.", "#...#", "....#", "..##.", ".#...", "#....", "#####"),
-    "3": ("#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###."),
-    "4": ("...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."),
-    "5": ("#####", "#....", "####.", "....#", "....#", "#...#", ".###."),
-    "6": ("..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###."),
-    "7": ("#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."),
-    "8": (".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
-    "9": (".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.."),
-    " ": (".....", ".....", ".....", ".....", ".....", ".....", "....."),
-    ".": (".....", ".....", ".....", ".....", ".....", ".##..", ".##.."),
-    ",": (".....", ".....", ".....", ".....", ".##..", "..#..", ".#..."),
-    "-": (".....", ".....", ".....", ".###.", ".....", ".....", "....."),
-    ":": (".....", ".##..", ".##..", ".....", ".##..", ".##..", "....."),
-    ";": (".....", ".##..", ".##..", ".....", ".##..", "..#..", ".#..."),
-    "!": ("..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."),
-    "?": (".###.", "#...#", "....#", "..##.", "..#..", ".....", "..#.."),
-    "(": ("...#.", "..#..", ".#...", ".#...", ".#...", "..#..", "...#."),
-    ")": (".#...", "..#..", "...#.", "...#.", "...#.", "..#..", ".#..."),
-    "&": (".##..", "#..#.", "#.#..", ".#...", "#.#.#", "#..#.", ".##.#"),
-    "/": ("....#", "...#.", "...#.", "..#..", ".#...", ".#...", "#...."),
-    "%": ("##..#", "##.#.", "....#", "...#.", "..#..", ".#.##", "#..##"),
-    "+": (".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."),
-    "=": (".....", ".....", "#####", ".....", "#####", ".....", "....."),
-    '"': (".#.#.", ".#.#.", ".#.#.", ".....", ".....", ".....", "....."),
-    "'": ("..#..", "..#..", ".#...", ".....", ".....", ".....", "....."),
-    "$": ("..#..", ".####", "#.#..", ".###.", "..#.#", "####.", "..#.."),
-    "*": (".....", "..#..", "#.#.#", ".###.", "#.#.#", "..#..", "....."),
-    "•": (".....", ".....", ".##..", ".##..", ".##..", ".....", "....."),
-    "_": (".....", ".....", ".....", ".....", ".....", ".....", "#####"),
-}
-
-# Normalise curly quotes and dashes to the glyphs we have.
-TRANSLATE = str.maketrans({
-    "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
-    "\u2013": "-", "\u2014": "-", "\u00b7": "•",
-})
-
-
-def normalise(text):
-    return text.translate(TRANSLATE).upper()
-
-
-# ---------------------------------------------------------------------------
-# Canvas: an RGB pixel buffer with simple drawing primitives.
-# ---------------------------------------------------------------------------
-class Canvas:
-    def __init__(self, width, height, background):
-        self.w = width
-        self.h = height
-        self.pix = bytearray(width * height * 3)
-        self.fill_rect(0, 0, width, height, background)
-
-    def set_pixel(self, x, y, colour):
-        if 0 <= x < self.w and 0 <= y < self.h:
-            i = (y * self.w + x) * 3
-            self.pix[i] = colour[0]
-            self.pix[i + 1] = colour[1]
-            self.pix[i + 2] = colour[2]
-
-    def fill_rect(self, x, y, w, h, colour):
-        x0 = max(0, x)
-        y0 = max(0, y)
-        x1 = min(self.w, x + w)
-        y1 = min(self.h, y + h)
-        r, g, b = colour
-        for yy in range(y0, y1):
-            base = (yy * self.w + x0) * 3
-            for xx in range(x0, x1):
-                i = base + (xx - x0) * 3
-                self.pix[i] = r
-                self.pix[i + 1] = g
-                self.pix[i + 2] = b
-
-    def rect(self, x, y, w, h, colour, thickness=1):
-        self.fill_rect(x, y, w, thickness, colour)
-        self.fill_rect(x, y + h - thickness, w, thickness, colour)
-        self.fill_rect(x, y, thickness, h, colour)
-        self.fill_rect(x + w - thickness, y, thickness, h, colour)
-
-    def hline(self, x0, x1, y, colour, thickness=1):
-        self.fill_rect(x0, y, x1 - x0, thickness, colour)
-
-    def vline(self, x, y0, y1, colour, thickness=1):
-        self.fill_rect(x, y0, thickness, y1 - y0, colour)
-
-    def line(self, x0, y0, x1, y1, colour):
-        dx = abs(x1 - x0)
-        dy = -abs(y1 - y0)
-        sx = 1 if x0 < x1 else -1
-        sy = 1 if y0 < y1 else -1
-        err = dx + dy
-        x, y = x0, y0
-        while True:
-            self.set_pixel(x, y, colour)
-            if x == x1 and y == y1:
-                break
-            e2 = 2 * err
-            if e2 >= dy:
-                err += dy
-                x += sx
-            if e2 <= dx:
-                err += dx
-                y += sy
-
-    def filled_circle(self, cx, cy, r, colour):
-        for yy in range(cy - r, cy + r + 1):
-            dx = int((r * r - (yy - cy) * (yy - cy)) ** 0.5)
-            self.fill_rect(cx - dx, yy, 2 * dx + 1, 1, colour)
-
-    def filled_ellipse(self, cx, cy, rx, ry, colour):
-        for yy in range(cy - ry, cy + ry + 1):
-            t = 1.0 - ((yy - cy) / ry) ** 2
-            if t < 0:
-                continue
-            dx = int(rx * (t ** 0.5))
-            self.fill_rect(cx - dx, yy, 2 * dx + 1, 1, colour)
-
-    def filled_triangle(self, x0, y0, x1, y1, x2, y2, colour):
-        # Simple scanline fill for a triangle.
-        ys = sorted(((x0, y0), (x1, y1), (x2, y2)), key=lambda p: p[1])
-        (ax, ay), (bx, by), (cx, cy) = ys
-        if ay == cy:
-            return
-        for y in range(ay, cy + 1):
-            if y < by:
-                t1 = (y - ay) / (by - ay) if by != ay else 0.0
-                xa = ax + (bx - ax) * t1
-            else:
-                t1 = (y - by) / (cy - by) if cy != by else 0.0
-                xa = bx + (cx - bx) * t1
-            t2 = (y - ay) / (cy - ay)
-            xb = ax + (cx - ax) * t2
-            lo, hi = (int(xa), int(xb)) if xa < xb else (int(xb), int(xa))
-            self.fill_rect(lo, y, hi - lo + 1, 1, colour)
-
-    # -- text ---------------------------------------------------------------
-    def text_width(self, text, scale):
-        return len(normalise(text)) * 6 * scale - scale
-
-    def draw_text(self, text, x, y, scale, colour, bold=False):
-        text = normalise(text)
-        cx = x
-        for ch in text:
-            glyph = FONT.get(ch, FONT[" "])
-            for row in range(7):
-                bits = glyph[row]
-                for col in range(5):
-                    if bits[col] == "#":
-                        px = cx + col * scale
-                        py = y + row * scale
-                        self.fill_rect(px, py, scale, scale, colour)
-                        if bold:
-                            self.fill_rect(px + scale, py, 1, scale, colour)
-            cx += 6 * scale
-        return cx
-
-    def draw_text_centred(self, text, cx, y, scale, colour, bold=False):
-        w = self.text_width(text, scale)
-        self.draw_text(text, cx - w // 2, y, scale, colour, bold)
-
-    def wrap(self, text, max_width, scale):
-        """Greedy word wrap; returns a list of lines."""
-        words = normalise(text).split(" ")
-        lines = []
-        current = ""
-        for word in words:
-            trial = word if not current else current + " " + word
-            if self.text_width(trial, scale) <= max_width or not current:
-                current = trial
-            else:
-                lines.append(current)
-                current = word
-        if current:
-            lines.append(current)
-        return lines
-
-    def draw_paragraph(self, text, x, y, max_width, scale, colour,
-                       line_height=None, bold=False):
-        if line_height is None:
-            line_height = 8 * scale
-        lines = self.wrap(text, max_width, scale)
-        for i, line in enumerate(lines):
-            self.draw_text(line, x, y + i * line_height, scale, colour, bold)
-        return len(lines)
-
-
-# ---------------------------------------------------------------------------
-# Minimal PNG encoder (RGB, 8-bit, no interlace). Deterministic: fixed
-# filter (none) and fixed zlib level, no ancillary chunks, no timestamps.
-# ---------------------------------------------------------------------------
-def _chunk(kind, data):
-    out = struct.pack(">I", len(data)) + kind + data
-    out += struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
-    return out
-
-
-def encode_png(canvas):
-    ihdr = struct.pack(">IIBBBBB", canvas.w, canvas.h, 8, 2, 0, 0, 0)
-    raw = bytearray()
-    stride = canvas.w * 3
-    for y in range(canvas.h):
-        raw.append(0)  # filter: none
-        raw += canvas.pix[y * stride:(y + 1) * stride]
-    comp = zlib.compress(bytes(raw), 9)
-    png = b"\x89PNG\r\n\x1a\n"
-    png += _chunk(b"IHDR", ihdr)
-    png += _chunk(b"IDAT", comp)
-    png += _chunk(b"IEND", b"")
-    return png
-
-
-# ---------------------------------------------------------------------------
-# The front page.
-# ---------------------------------------------------------------------------
+PAGE_W = 1024
+PAGE_H = 1024
 MARGIN = 36
-RIGHT = 988
+
+PAPER = (247, 241, 222)
+INK = (25, 23, 19)
+SOFT_INK = (74, 68, 58)
+RULE = (25, 23, 19)
+FLAG_RED = (163, 30, 34)
+SKY_BLUE = (31, 78, 121)
+GOLD = (200, 160, 40)
+PANEL = (233, 226, 204)
+PALE_SKY = (191, 217, 232)
+LEAF = (46, 110, 69)
+WAVE = (52, 110, 150)
+ORANGE = (214, 110, 32)
+
+SERIF_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
+SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
+SERIF_ITALIC = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf"
+SANS_BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 
-def draw_scene(c, x, y, w, h):
-    """A small scene for the lead story: election day in Taiwan - a ballot
-    paper drops into a ballot box under a bright sun, a big tick overhead
-    for the nuclear referendum result."""
-    c.fill_rect(x, y, w, h, SKY)
-    # Sun and clouds.
-    c.filled_circle(x + w - 52, y + 34, 22, SUN)
-    c.filled_ellipse(x + 70, y + 34, 46, 12, WHITE)
-    c.filled_ellipse(x + 96, y + 28, 34, 10, WHITE)
-    c.filled_ellipse(x + w - 150, y + 62, 40, 10, WHITE)
-    # Ground.
-    ground_y = y + h - 42
-    c.fill_rect(x, ground_y, w, 42, GROUND)
-    c.fill_rect(x, ground_y, w, 3, DARKGREY)
-    # Ballot box.
-    box_x = x + 52
-    box_y = ground_y - 74
-    c.fill_rect(box_x, box_y, 120, 74, BLUE)
-    c.fill_rect(box_x, box_y, 120, 10, DARKGREY)
-    c.fill_rect(box_x + 46, box_y + 3, 28, 4, INK)
-    c.draw_text("VOTE", box_x + 34, box_y + 30, 3, WHITE, bold=True)
-    # Ballot paper sliding into the slot, ticked.
-    c.fill_rect(box_x + 48, box_y - 40, 26, 44, WHITE)
-    c.rect(box_x + 48, box_y - 40, 26, 44, INK, 1)
-    c.line(box_x + 53, box_y - 26, box_x + 58, box_y - 18, RED)
-    c.line(box_x + 58, box_y - 18, box_x + 69, box_y - 32, RED)
-    c.line(box_x + 54, box_y - 26, box_x + 59, box_y - 18, RED)
-    c.line(box_x + 59, box_y - 18, box_x + 70, box_y - 32, RED)
-    # Big tick in a white circle: the referendum passed.
-    tx, ty = x + w - 88, y + 100
-    c.filled_circle(tx, ty, 32, WHITE)
-    for ox, oy in ((0, 0), (1, 0), (0, 1), (1, 1), (2, 1), (1, 2)):
-        c.line(tx - 18 + ox, ty + 2 + oy, tx - 5 + ox, ty + 15 + oy, RED)
-        c.line(tx - 5 + ox, ty + 15 + oy, tx + 20 + ox, ty - 16 + oy, RED)
-    c.rect(x, y, w, h, INK, 2)
+def load_typeface(path, size, fallback=None):
+    """Load a TTF face; fall back to the built-in font if it is missing."""
+    try:
+        return ImageFont.truetype(path, size)
+    except (OSError, IOError):
+        if fallback:
+            try:
+                return ImageFont.truetype(fallback, size)
+            except (OSError, IOError):
+                pass
+        return ImageFont.load_default(size)
 
 
-def draw_story(c, x, y, width, headline, deck):
-    """Headline (scale 3, bold) plus a short deck (scale 2)."""
-    lines = c.wrap(headline, width, 3)
-    for i, line in enumerate(lines):
-        c.draw_text(line, x, y + i * 26, 3, INK, bold=True)
-    deck_y = y + len(lines) * 26 + 8
-    c.draw_paragraph(deck, x, deck_y, width, 2, INK, line_height=17)
-    return deck_y
+class Faces:
+    """All typefaces used on the page, loaded once."""
+
+    def __init__(self):
+        self.masthead = load_typeface(SERIF_BOLD, 84)
+        self.dateline = load_typeface(SANS_BOLD, 19)
+        self.kicker = load_typeface(SANS_BOLD, 18)
+        self.headline = load_typeface(SERIF_BOLD, 45)
+        self.standfirst = load_typeface(SANS, 20)
+        self.body = load_typeface(SANS, 17)
+        self.caption = load_typeface(SERIF_ITALIC, 15, SERIF)
+        self.col_kicker = load_typeface(SANS_BOLD, 15)
+        self.col_head = load_typeface(SERIF_BOLD, 21)
+        self.col_body = load_typeface(SANS, 15)
+        self.brief_head = load_typeface(SANS_BOLD, 19)
+        self.brief = load_typeface(SANS, 15)
+        self.brief_bold = load_typeface(SANS_BOLD, 15)
+        self.footer = load_typeface(SANS, 13)
+
+
+def wrap_words(text, face, width, pen):
+    """Greedy word wrap; returns a list of lines that fit `width`."""
+    lines = []
+    current = ""
+    for word in text.split():
+        trial = (current + " " + word).strip()
+        if pen.textlength(trial, font=face) <= width:
+            current = trial
+        else:
+            if current:
+                lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
+def paint_paragraph(pen, x, y, width, text, face, fill, leading):
+    """Draw a wrapped paragraph; returns the y just below the last line."""
+    for line in wrap_words(text, face, width, pen):
+        pen.text((x, y), line, font=face, fill=fill)
+        y += leading
+    return y
+
+
+def paint_rule(pen, x0, x1, y, weight=2, fill=RULE):
+    pen.line([(x0, y), (x1, y)], fill=fill, width=weight)
+
+
+def paint_masthead(pen, faces):
+    """Nameplate, dateline and the thick rule under them."""
+    title = "THE WORLD TODAY"
+    tw = pen.textlength(title, font=faces.masthead)
+    pen.text(((PAGE_W - tw) / 2, 22), title, font=faces.masthead, fill=INK)
+    paint_rule(pen, MARGIN, PAGE_W - MARGIN, 132, 2)
+    pen.text((MARGIN, 142), "SUNDAY, 29 NOVEMBER 2026",
+             font=faces.dateline, fill=INK)
+    right = "WORLD EDITION  •  No. 334"
+    rw = pen.textlength(right, font=faces.dateline)
+    pen.text((PAGE_W - MARGIN - rw, 142), right,
+             font=faces.dateline, fill=INK)
+    paint_rule(pen, MARGIN, PAGE_W - MARGIN, 172, 4)
+
+
+def paint_ballot_scene(pen, x0, y0, x1, y1):
+    """Ballot box in Spanish colours, a voter and a waving flag.
+
+    Drawn entirely from rectangles, ellipses and polygons inside the
+    panel (x0, y0)-(x1, y1).
+    """
+    pen.rectangle([x0, y0, x1, y1], fill=PALE_SKY, outline=INK, width=2)
+    # Sun with rays.
+    sun_x, sun_y, sun_r = x0 + 52, y0 + 48, 26
+    for ang in range(0, 360, 45):
+        import math
+        rad = math.radians(ang)
+        pen.line([(sun_x + (sun_r + 6) * math.cos(rad),
+                   sun_y + (sun_r + 6) * math.sin(rad)),
+                  (sun_x + (sun_r + 16) * math.cos(rad),
+                   sun_y + (sun_r + 16) * math.sin(rad))],
+                 fill=GOLD, width=4)
+    pen.ellipse([sun_x - sun_r, sun_y - sun_r, sun_x + sun_r, sun_y + sun_r],
+                fill=GOLD, outline=(176, 132, 20), width=2)
+    # Clouds.
+    for cx, cy, cw in ((x0 + 210, y0 + 34, 96), (x0 + 268, y0 + 62, 70)):
+        pen.ellipse([cx, cy, cx + cw, cy + 26], fill=(255, 255, 255))
+        pen.ellipse([cx + 18, cy - 12, cx + cw - 14, cy + 16],
+                    fill=(255, 255, 255))
+    # Pavement.
+    pen.rectangle([x0, y1 - 58, x1, y1], fill=(203, 196, 178))
+    pen.line([(x0, y1 - 58), (x1, y1 - 58)], fill=INK, width=2)
+    # Voter silhouette, left.
+    vx = x0 + 44
+    pen.ellipse([vx, y1 - 176, vx + 34, y1 - 142], fill=SKY_BLUE)
+    pen.polygon([(vx - 6, y1 - 58), (vx + 2, y1 - 144),
+                 (vx + 32, y1 - 144), (vx + 40, y1 - 58)],
+                fill=SKY_BLUE)
+    pen.polygon([(vx + 6, y1 - 138), (vx + 28, y1 - 138),
+                 (vx + 34, y1 - 96), (vx, y1 - 96)], fill=(255, 255, 255))
+    # Ballot box, centre-right, striped red-yellow-red.
+    bx0, bx1 = x0 + 128, x1 - 118
+    by0, by1 = y1 - 168, y1 - 58
+    stripe = (by1 - by0) // 3
+    pen.rectangle([bx0, by0, bx1, by0 + stripe], fill=FLAG_RED)
+    pen.rectangle([bx0, by0 + stripe, bx1, by0 + 2 * stripe], fill=GOLD)
+    pen.rectangle([bx0, by0 + 2 * stripe, bx1, by1], fill=FLAG_RED)
+    pen.rectangle([bx0, by0, bx1, by1], outline=INK, width=3)
+    # Lid slot and the ballot slip going in.
+    pen.rectangle([bx0 + 34, by0 - 8, bx1 - 34, by0 + 4], fill=INK)
+    pen.polygon([(bx0 + 62, by0 - 62), (bx0 + 118, by0 - 62),
+                 (bx0 + 110, by0 - 6), (bx0 + 70, by0 - 6)],
+                fill=(255, 255, 255), outline=INK)
+    pen.line([(bx0 + 72, by0 - 46), (bx0 + 106, by0 - 46)], fill=INK, width=2)
+    pen.line([(bx0 + 74, by0 - 34), (bx0 + 104, by0 - 34)], fill=INK, width=2)
+    # Flag on a pole, right.
+    fx = x1 - 62
+    pen.line([(fx, y0 + 26), (fx, y1 - 58)], fill=INK, width=4)
+    pen.polygon([(fx, y0 + 26), (fx + 74, y0 + 38), (fx, y0 + 52)],
+                fill=FLAG_RED)
+    pen.polygon([(fx, y0 + 38), (fx + 74, y0 + 38), (fx + 74, y0 + 46),
+                 (fx, y0 + 46)], fill=GOLD)
+    pen.polygon([(fx, y0 + 46), (fx + 74, y0 + 46), (fx, y0 + 52)],
+                fill=FLAG_RED)
+
+
+def paint_lead_story(pen, faces):
+    """The Spain election lead: text left, ballot scene right."""
+    text_x = MARGIN
+    text_w = 548
+    y = 190
+    pen.text((text_x, y), "SPAIN DECIDES  •  SNAP ELECTION",
+             font=faces.kicker, fill=FLAG_RED)
+    y += 30
+    headline = "Spain votes today as far right eyes first share of power"
+    y = paint_paragraph(pen, text_x, y, text_w, headline,
+                        faces.headline, INK, 52)
+    y += 8
+    standfirst = ("38.7 million Spaniards choose a new parliament today: "
+                  "350 seats in play, 176 for a majority, in a race "
+                  "watched across Europe.")
+    y = paint_paragraph(pen, text_x, y, text_w, standfirst,
+                        faces.standfirst, SOFT_INK, 26)
+    y += 10
+    body = ("Polls opened at 09:00 CET and close at 20:00. The vote was "
+            "called early after months of deadlock, and a government "
+            "including the far right would be a first since the Franco "
+            "era. Results are expected late tonight.")
+    paint_paragraph(pen, text_x, y, text_w, body, faces.body, INK, 23)
+    # Illustration and its caption.
+    pic_x0, pic_y0 = 612, 190
+    pic_x1, pic_y1 = PAGE_W - MARGIN, 470
+    paint_ballot_scene(pen, pic_x0, pic_y0, pic_x1, pic_y1)
+    caption = ("A ballot box in Spanish colours: Spain holds a snap "
+               "general election on Sunday.")
+    paint_paragraph(pen, pic_x0, pic_y1 + 10, pic_x1 - pic_x0, caption,
+                    faces.caption, SOFT_INK, 19)
+
+
+def paint_check_icon(pen, x0, y0, x1, y1):
+    """A ballot paper with a green tick and a red stamp circle."""
+    pen.rectangle([x0, y0, x1, y1], fill=(255, 255, 255), outline=INK, width=2)
+    pen.line([(x0 + 10, y0 + 12), (x1 - 10, y0 + 12)], fill=(180, 172, 150),
+             width=3)
+    pen.line([(x0 + 10, y0 + 24), (x1 - 10, y0 + 24)], fill=(180, 172, 150),
+             width=3)
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2 + 4
+    pen.line([(cx - 16, cy), (cx - 4, cy + 12), (cx + 18, cy - 12)],
+             fill=LEAF, width=6)
+    pen.ellipse([x1 - 26, y1 - 26, x1 - 4, y1 - 4], outline=FLAG_RED, width=3)
+
+
+def paint_ship_icon(pen, x0, y0, x1, y1):
+    """A tanker on waves under an orange blast star."""
+    mid_y = y0 + 34
+    pen.polygon([(x0 + 8, mid_y), (x1 - 8, mid_y), (x1 - 22, y1 - 12),
+                 (x0 + 22, y1 - 12)], fill=INK)
+    pen.rectangle([x0 + 26, mid_y - 14, x0 + 52, mid_y], fill=FLAG_RED)
+    pen.rectangle([x0 + 56, mid_y - 14, x0 + 82, mid_y], fill=GOLD)
+    pen.rectangle([x0 + 86, mid_y - 14, x0 + 108, mid_y], fill=SKY_BLUE)
+    pen.rectangle([x1 - 34, mid_y - 24, x1 - 22, mid_y], fill=INK)
+    # Blast starburst above the funnel.
+    sx, sy = x1 - 28, y0 + 12
+    points = []
+    import math
+    for i in range(12):
+        r = 16 if i % 2 == 0 else 7
+        a = math.radians(i * 30)
+        points.append((sx + r * math.cos(a), sy + r * math.sin(a)))
+    pen.polygon(points, fill=ORANGE)
+    for wy in (y1 - 8, y1 - 2):
+        pen.line([(x0 + 4, wy), (x1 - 4, wy)], fill=WAVE, width=2)
+
+
+def paint_school_icon(pen, x0, y0, x1, y1):
+    """A schoolhouse with a yellow warning triangle."""
+    pen.polygon([(x0 + 6, y0 + 30), ((x0 + x1) // 2, y0 + 6),
+                 (x1 - 34, y0 + 30)], fill=FLAG_RED)
+    pen.rectangle([x0 + 12, y0 + 30, x1 - 34, y1 - 4], fill=(214, 186, 138),
+                  outline=INK, width=2)
+    pen.rectangle([(x0 + x1) // 2 - 8, y1 - 22, (x0 + x1) // 2 + 8, y1 - 4],
+                  fill=INK)
+    pen.rectangle([x0 + 20, y0 + 40, x0 + 34, y0 + 52], fill=PALE_SKY,
+                  outline=INK, width=1)
+    pen.rectangle([x1 - 62, y0 + 40, x1 - 48, y0 + 52], fill=PALE_SKY,
+                  outline=INK, width=1)
+    tx, ty = x1 - 26, y0 + 8
+    pen.polygon([(tx, ty + 26), (tx + 13, ty), (tx + 26, ty + 26)],
+                fill=GOLD, outline=INK)
+    pen.text((tx + 9, ty + 8), "!", font=load_typeface(SANS_BOLD, 16),
+             fill=INK)
+
+
+def paint_story_columns(pen, faces):
+    """Three supporting stories, each with a drawn icon on top."""
+    top = 588
+    col_w = 300
+    gap = 14
+    stories = [
+        ("TAIWAN", "KMT takes local polls; nuclear vote passes",
+         "The opposition KMT won 11 of 22 mayor and county posts, "
+         "against 10 for the DPP. A nuclear referendum passed, "
+         "62% voting yes.",
+         paint_check_icon),
+        ("STRAIT OF HORMUZ", "Two more tankers hit mines, Iran says",
+         "Iran's Revolutionary Guards say two tankers struck mines "
+         "near the Strait of Hormuz. The claim is unconfirmed, and "
+         "it adds to fears for shipping.",
+         paint_ship_icon),
+        ("AFGHANISTAN", "Blast beside school kills 10, wounds 110",
+         "An explosion at a mining-explosives depot beside a school "
+         "in Asadabad, Kunar, killed 10 and wounded 110, most of "
+         "them children.",
+         paint_school_icon),
+    ]
+    for i, (kicker, head, body, icon_fn) in enumerate(stories):
+        x0 = MARGIN + i * (col_w + gap)
+        x1 = x0 + col_w
+        pen.rectangle([x0, top, x1, top + 62], fill=PANEL)
+        icon_fn(pen, x0 + 108, top + 5, x0 + 192, top + 57)
+        y = top + 72
+        pen.text((x0, y), kicker, font=faces.col_kicker, fill=FLAG_RED)
+        y += 22
+        y = paint_paragraph(pen, x0, y, col_w, head,
+                            faces.col_head, INK, 25)
+        y += 4
+        paint_paragraph(pen, x0, y, col_w, body,
+                        faces.col_body, SOFT_INK, 18)
+
+
+def paint_brief_item(pen, x, y, width, label, text, faces):
+    """One in-brief line: bold label, then the news, wrapped to 2 lines."""
+    pen.rectangle([x, y + 5, x + 9, y + 14], fill=FLAG_RED)
+    lx = x + 16
+    pen.text((lx, y), label, font=faces.brief_bold, fill=INK)
+    lw = pen.textlength(label, font=faces.brief_bold)
+    rest = " " + text
+    lines = wrap_words(rest.strip(), faces.brief, width - 16 - lw, pen)
+    first = True
+    for line in lines[:2]:
+        if first:
+            pen.text((lx + lw, y), " " + line, font=faces.brief, fill=INK)
+            first = False
+        else:
+            pen.text((lx, y + 20), line, font=faces.brief, fill=INK)
+    return y + 44
+
+
+def paint_brief_list(pen, faces):
+    """The IN BRIEF strip: six short items in two columns."""
+    top = 824
+    pen.text((MARGIN, top), "IN BRIEF", font=faces.brief_head, fill=INK)
+    paint_rule(pen, MARGIN + 110, PAGE_W - MARGIN, top + 12, 2)
+    left_items = [
+        ("CALIFORNIA —", "a 5.0-magnitude quake off the coast rattles Los Angeles."),
+        ("ISRAEL —", "Netanyahu offers rival Eisenkot first turn as PM in a unity deal."),
+        ("KUWAIT —", "two Italian technicians killed by debris from intercepted drones."),
+    ]
+    right_items = [
+        ("DAVIS CUP —", "Spain beat Britain 2–0 to reach the final; Alcaraz stars."),
+        ("U.S. AIR FORCE —", "hackers breach flagship Cloud One platform, Reuters reports."),
+        ("NEW ZEALAND —", "election ends in deadlock; an outsider becomes kingmaker."),
+    ]
+    y = top + 32
+    for label, text in left_items:
+        y = paint_brief_item(pen, MARGIN, y, 470, label, text, faces)
+    y = top + 32
+    for label, text in right_items:
+        y = paint_brief_item(pen, 524, y, 464, label, text, faces)
+
+
+def paint_footer(pen, faces):
+    line = ("THE WORLD TODAY  •  Sunday, 29 November 2026  •  "
+            "The day's news, drawn from reports filed on 29 November 2026.")
+    lw = pen.textlength(line, font=faces.footer)
+    pen.text(((PAGE_W - lw) / 2, 996), line, font=faces.footer,
+             fill=SOFT_INK)
 
 
 def build_page():
-    c = Canvas(W, H, PAPER)
-    c.rect(8, 8, W - 16, H - 16, INK, 3)
-
-    # Masthead.
-    c.draw_text_centred("THE WORLD TODAY", W // 2, 26, 7, INK, bold=True)
-    c.hline(MARGIN, RIGHT, 88, RED, 4)
-    c.draw_text_centred("SUNDAY, 29 NOVEMBER 2026", W // 2, 100, 3, INK,
-                        bold=True)
-    c.hline(MARGIN, RIGHT, 128, INK, 2)
-
-    # ---- Lead story -------------------------------------------------------
-    lead_x = MARGIN
-    lead_w = 560
-    c.draw_text("LEAD STORY", lead_x, 144, 2, RED, bold=True)
-    c.draw_text("TAIWAN VOTES", lead_x, 168, 4, INK, bold=True)
-    c.draw_text("NUCLEAR BACK", lead_x, 202, 4, INK, bold=True)
-    n_lead = c.draw_paragraph(
-        "The opposition KMT wins 11 of 22 mayor and county races in "
-        "Taiwan's local elections. Voters back restarting nuclear power "
-        "in a referendum, 62% to 38% - 7.4m yes votes to 4.6m no.",
-        lead_x, 244, lead_w, 2, INK, line_height=16)
-    c.draw_text("REPORTED 29 NOV - REUTERS, BBC, CNA", lead_x,
-                244 + n_lead * 16 + 8, 2, RED, bold=True)
-
-    # Lead scene on the right.
-    draw_scene(c, 628, 144, 360, 176)
-    c.draw_text("TAIWAN VOTES NUCLEAR BACK", 628, 328, 2, INK)
-
-    c.hline(MARGIN, RIGHT, 352, INK, 2)
-
-    # ---- Secondary stories, two columns, two rows ------------------------
-    col_w = 464
-    left_x = MARGIN
-    right_x = 524
-    c.vline(512, 368, 636, INK, 1)
-    c.hline(MARGIN, RIGHT, 500, INK, 1)
-
-    draw_story(c, left_x, 368, col_w, "SPAIN VOTES TODAY",
-               "Snap general election: 38.7m voters choose 350 Congress "
-               "seats. Polls open 09:00-20:00 CET; 176 seats for a "
-               "majority.")
-    draw_story(c, right_x, 368, col_w, "HORMUZ TANKERS HIT MINES",
-               "Iran's IRGC Navy says two more tankers exploded and caught "
-               "fire after hitting mines near Khasab port.")
-    draw_story(c, left_x, 516, col_w, "AFGHAN SCHOOL BLAST",
-               "Blast at a mining-explosives depot beside a school in "
-               "Asadabad, Kunar, kills 10 and wounds 110, most of them "
-               "children.")
-    draw_story(c, right_x, 516, col_w, "CALIFORNIA QUAKE",
-               "Magnitude 5.0 quake off the California coast rattles Los "
-               "Angeles; tremors felt across the city.")
-
-    c.hline(MARGIN, RIGHT, 652, INK, 2)
-
-    # ---- Zelenskyy ---------------------------------------------------------
-    c.draw_text("ZELENSKYY: SEA DRONES SANK RUSSIAN CORVETTE",
-                MARGIN, 668, 3, INK, bold=True)
-    c.draw_paragraph(
-        "President confirms the sea-drone strike that sank the Russian "
-        "corvette Merkury on 22 November was launched without telling "
-        "European partners first.",
-        MARGIN, 700, RIGHT - MARGIN, 2, INK, line_height=17)
-
-    c.hline(MARGIN, RIGHT, 748, INK, 2)
-
-    # ---- In brief ----------------------------------------------------------
-    c.draw_text("IN BRIEF", MARGIN, 762, 3, RED, bold=True)
-    briefs = [
-        "Davis Cup: Spain beat Britain 2-0 in Bologna; Alcaraz stars as "
-        "Spain reach the final.",
-        "Macy's 100th parade marches on Saturday after its first-ever "
-        "storm postponement.",
-        "Netanyahu offers rival Eisenkot first turn as PM in a unity deal; "
-        "talks stall over rotation.",
-        "Hackers breach Cloud One, the US Air Force's flagship cloud "
-        "platform, Reuters reports.",
-        "New Zealand election ends in deadlock; outsider becomes kingmaker.",
-        "UK net migration falls to its lowest level since 1997.",
-    ]
-    row_ys = (798, 856, 914)
-    for i, item in enumerate(briefs):
-        bx = MARGIN if i % 2 == 0 else 524
-        by = row_ys[i // 2]
-        c.draw_text("•", bx, by, 2, RED, bold=True)
-        c.draw_paragraph(item, bx + 20, by, 444, 2, INK, line_height=17)
-
-    # ---- Footer ------------------------------------------------------------
-    c.hline(MARGIN, RIGHT, 972, INK, 1)
-    c.draw_text_centred("ALL STORIES AS REPORTED ON 29 NOVEMBER 2026",
-                        W // 2, 984, 2, INK)
-    return c
+    canvas = Image.new("RGB", (PAGE_W, PAGE_H), PAPER)
+    pen = ImageDraw.Draw(canvas)
+    faces = Faces()
+    # Double frame around the page.
+    pen.rectangle([6, 6, PAGE_W - 7, PAGE_H - 7], outline=INK, width=2)
+    pen.rectangle([12, 12, PAGE_W - 13, PAGE_H - 13], outline=INK, width=1)
+    paint_masthead(pen, faces)
+    paint_lead_story(pen, faces)
+    paint_rule(pen, MARGIN, PAGE_W - MARGIN, 578, 2)
+    paint_story_columns(pen, faces)
+    paint_rule(pen, MARGIN, PAGE_W - MARGIN, 812, 2)
+    paint_brief_list(pen, faces)
+    paint_footer(pen, faces)
+    return canvas
 
 
 def main():
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
     os.makedirs(out_dir, exist_ok=True)
-    canvas = build_page()
-    data = encode_png(canvas)
-    path = os.path.join(out_dir, "entry.png")
-    with open(path, "wb") as f:
-        f.write(data)
-    print("wrote %s (%d bytes)" % (path, len(data)))
+    page = build_page()
+    page.save(os.path.join(out_dir, "entry.png"), format="PNG")
 
 
 if __name__ == "__main__":
